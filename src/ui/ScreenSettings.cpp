@@ -310,9 +310,6 @@ static void _setRowValue(lv_obj_t* btn, const char* value, RowState state = ROW_
 static void _fmtTimeoutVal(char* buf, size_t len, int sec);
 static void _fmtScreenOffVal(char* buf, size_t len, int sec);
 
-// True when any app partition other than the one we're running from exists.
-// The Launcher lives in its own slot (factory/test/ota); as long as there is
-// at least one other app partition we can jump back.
 // The bmorcelli Launcher (2.9+, "keyboot" bootloader) lives in a `test`
 // subtype app partition. Its bootloader starts it on a power-on reset or a
 // wake from deep sleep, never on a software reset (see _returnToLauncher()).
@@ -322,24 +319,45 @@ static const esp_partition_t* _launcherTestPartition()
                                     ESP_PARTITION_SUBTYPE_APP_TEST, NULL);
 }
 
-static bool _hasLauncher()
+// Older Launcher builds live in the other OTA slot. An app partition other
+// than ours only counts if it holds a valid image: partitions.csv always
+// defines ota_1, and after a plain full flash (env:t-deck, merged.bin) that
+// slot is empty, so its existence alone says nothing.
+static const esp_partition_t* _otherBootableApp()
 {
-    if (_launcherTestPartition()) return true;
-
     const esp_partition_t* running = esp_ota_get_running_partition();
+    const esp_partition_t* found = nullptr;
     esp_partition_iterator_t it = esp_partition_find(
         ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, NULL);
-    bool found = false;
     while (it) {
         const esp_partition_t* p = esp_partition_get(it);
-        if (p && (!running || p->address != running->address)) {
-            found = true;
+        esp_app_desc_t desc;
+        if (p && (!running || p->address != running->address) &&
+            esp_ota_get_partition_description(p, &desc) == ESP_OK) {
+            found = p;
             break;
         }
         it = esp_partition_next(it);
     }
     esp_partition_iterator_release(it);
     return found;
+}
+
+static bool _hasLauncher()
+{
+    return _launcherTestPartition() || _otherBootableApp();
+}
+
+static void _launcherMsg(const char* text)
+{
+    // lv_msgbox with a close button (NULL parent = top layer).
+    lv_obj_t* mb = lv_msgbox_create(NULL, "Return to Launcher", text, NULL, true);
+    lv_obj_set_width(mb, 280);
+    lv_obj_set_style_bg_color(mb, theme::BG_CARD, 0);
+    lv_obj_set_style_border_color(mb, theme::ORANGE, 0);
+    lv_obj_set_style_text_color(mb, theme::TEXT, 0);
+    lv_obj_set_style_text_font(mb, &lv_font_montserrat_12, 0);
+    lv_obj_center(mb);
 }
 
 // Hands control back to the Launcher. Never returns if it can.
@@ -363,17 +381,9 @@ static void _returnToLauncher()
         prefs.end();
         if (ddlb) {
             OPS_LOG("Settings", "Launcher has DeepSleep-to-Launcher off - power-cycle instead");
-            // lv_msgbox with a close button (NULL parent = top layer).
-            lv_obj_t* mb = lv_msgbox_create(NULL, "Return to Launcher",
-                "Turn the T-Deck off and on to open the Launcher. Its "
-                "'DeepSleep starts Launcher' option is off, so Saitama "
-                "can't hand over directly.", NULL, true);
-            lv_obj_set_width(mb, 280);
-            lv_obj_set_style_bg_color(mb, theme::BG_CARD, 0);
-            lv_obj_set_style_border_color(mb, theme::ORANGE, 0);
-            lv_obj_set_style_text_color(mb, theme::TEXT, 0);
-            lv_obj_set_style_text_font(mb, &lv_font_montserrat_12, 0);
-            lv_obj_center(mb);
+            _launcherMsg("Turn the T-Deck off and on to open the Launcher. Its "
+                         "'DeepSleep starts Launcher' option is off, so Saitama "
+                         "can't hand over directly.");
             return;
         }
         OPS_LOG("Settings", "Returning to Launcher via deep-sleep wake");
@@ -382,19 +392,17 @@ static void _returnToLauncher()
         esp_deep_sleep_start();
     }
 
-    // Older Launcher builds live in an OTA slot: select it and restart.
-    const esp_partition_t* running = esp_ota_get_running_partition();
-    esp_partition_iterator_t it = esp_partition_find(
-        ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, NULL);
-    while (it) {
-        const esp_partition_t* p = esp_partition_get(it);
-        if (p && (!running || p->address != running->address)) {
-            esp_ota_set_boot_partition(p);  // ignore error — NVS flag is the primary path
-            break;
-        }
-        it = esp_partition_next(it);
+    // Older Launcher builds live in the other OTA slot: select it and restart.
+    // With no bootable image there, a restart would only boot Saitama again,
+    // so stay put and say why.
+    const esp_partition_t* p = _otherBootableApp();
+    if (!p) {
+        OPS_LOG("Settings", "No Launcher image in another app slot - not restarting");
+        _launcherMsg("No Launcher was found on this T-Deck, so there is "
+                     "nothing to return to.");
+        return;
     }
-    esp_partition_iterator_release(it);
+    esp_ota_set_boot_partition(p);  // ignore error — NVS flag is the primary path
     esp_restart();
 }
 
