@@ -31,11 +31,17 @@ import math
 import os
 import sys
 import time
+import urllib.error
 import urllib.request
 
 DEFAULT_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
-# OpenStreetMap's "Access blocked" PNG (same MD5 as download_tiles.py)
-BLOCKED_TILE_MD5 = {"c069a15b2cc2d6b6f527ad09eb93c61a"}
+# OpenStreetMap's "Access blocked" PNGs (same list as download_tiles.py)
+BLOCKED_TILE_MD5 = {
+    "c069a15b2cc2d6b6f527ad09eb93c61a",   # OSM "Access blocked"
+    "8e8d1ff492c2bdae445a83ccdb8e449f",   # OSM "403 Access blocked", seen 2026-12
+}
+# Statuses after which more requests only make a block worse: stop.
+STOP_STATUSES = {401, 403, 418, 429, 451}
 USER_AGENT = "Saitama-mesh-firmware-offline-map/1.0 (+https://github.com/868meshbot/Saitama)"
 
 
@@ -186,6 +192,14 @@ def main():
                 f.write(jpg)
             done += 1
             total_bytes += len(jpg)
+        except urllib.error.HTTPError as e:
+            if e.code in STOP_STATUSES:
+                sys.exit(f"The server answered {z}/{x}/{y} with HTTP {e.code}: it refuses "
+                         "(blocked or rate-limited). If --url has an API key, check the key "
+                         "and that your plan allows bulk downloads; otherwise use another "
+                         "provider, or --from to convert tiles you already have.")
+            failed += 1
+            print(f"  {z}/{x}/{y}: {e}")
         except Exception as e:  # keep going; a rerun fills the gaps
             failed += 1
             print(f"  {z}/{x}/{y}: {e}")
