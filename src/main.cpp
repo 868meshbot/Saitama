@@ -44,16 +44,22 @@ void setup() {
     ops::ui::armWakePins(false);
 
     // Must precede begin(): HWCDC only creates its TX ring (default 256 B) if
-    // none exists. With the zero timeout below, any burst larger than the
-    // ring is silently truncated — multi-line terminal replies (help, card,
-    // identity show) lost their tail. 4 KB absorbs the largest reply.
+    // none exists. With the 1 ms timeout below, any burst larger than the
+    // free part of the ring is truncated — multi-line terminal replies
+    // (help, card, identity show) lost their tail. 4 KB absorbs the largest
+    // reply.
     Serial.setTxBufferSize(4096);
     Serial.begin(115200);
-    // Never block on USB CDC. Once a host has been seen, HWCDC defaults to a
-    // 100 ms write timeout, so every log line stalls the loop (and delays
-    // reading the radio) whenever the port is plugged in but nobody is
-    // reading it. With 0, output is dropped instead when the buffer is full.
-    Serial.setTxTimeoutMs(0);
+    // Never block on USB CDC for long. With HWCDC's default of 100 ms, the
+    // first write after a host stops reading stalls the loop for up to
+    // 100 ms. 0 is worse, not better: HWCDC::write() (Arduino-ESP32 2.0.17)
+    // counts "tries = tx_timeout_ms" down by one per millisecond without
+    // progress, and from 0 that wraps to 4294967295 — once the 4 KB ring is
+    // full, the loop then waits in delay(1) until the host reads again (seen:
+    // 21 minutes, a frozen screen, missed packets). With 1 ms, the first
+    // write that finds the ring full marks the host as gone, and output is
+    // dropped until it reads again.
+    Serial.setTxTimeoutMs(1);
     delay(500);   // Short settle; ARDUINO_USB_CDC_ON_BOOT=1 means CDC is up at boot
 
     OPS_LOG("main", "Saitama v" OPS_VERSION_STRING " starting");

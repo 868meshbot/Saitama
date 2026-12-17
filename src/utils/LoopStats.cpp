@@ -60,7 +60,8 @@ void end(Section s)
 {
     uint32_t ms = (micros() - s_secStartUs[s]) / 1000;
     if (ms > s_secCurMax[s]) s_secCurMax[s] = ms;
-    // Serial is non-blocking (setTxTimeoutMs(0)), so this can't add a stall.
+    // Serial gives up after 1 ms without progress (setTxTimeoutMs(1), see
+    // main.cpp), so this adds at most about 1 ms.
     // UI / Draw are not logged: a screen change or full redraw routinely
     // takes 100-200 ms and only filled the log. Their maxima are still
     // tracked (sectionRecentMaxMs) for the Signal screen.
