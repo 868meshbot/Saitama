@@ -6370,8 +6370,9 @@ static void _openThemeDialog() {
 
 // ── Font dialog ──────────────────────────────────────────────────────
 // Chooses the body font used for chat messages.  Standard is the LVGL
-// built-in Montserrat; Extended Latin adds accented glyphs (U+00A0-U+017E)
-// for European languages.  Emoji work with either (global imgfont fallback).
+// built-in Montserrat; Extended Latin adds accented glyphs (U+00A0-U+017F)
+// for European languages, typographic dashes and quotes (U+2010-U+2027) and
+// the euro sign.  Emoji work with either (global imgfont fallback).
 
 struct FontCtx { lv_obj_t* modal; lv_obj_t* dd; lv_obj_t* preview; };
 static FontCtx s_fontCtx;
