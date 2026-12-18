@@ -225,7 +225,10 @@ void Board::tick() {
     }
     // Sync system RTC from GPS: immediately on first valid fix, then at most once per 10 minutes.
     // GPS provides UTC; ESP32 defaults to UTC timezone so mktime() is correct here.
-    if (_gps.time.isUpdated() && _gps.date.isValid() && _gps.time.isValid()) {
+    // Before the receiver has a time, TinyGPS++ still commits RMC date/time, as
+    // 2000-00-00 00:00:00; skip that (same year check as cardputer/Board.cpp and GpsMgr).
+    if (_gps.time.isUpdated() && _gps.date.isValid() && _gps.time.isValid()
+        && _gps.date.year() >= 2024) {
         uint32_t now_ms = millis();
         if (_gpsLastSync == 0 || now_ms - _gpsLastSync >= 600000UL) {
             struct tm t = {};
