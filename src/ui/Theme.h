@@ -36,16 +36,17 @@ void apply(lv_disp_t* disp);
 
 // ── Font helpers ────────────────────────────────────────────────────
 // Return the appropriate body font for the current fontExtLatin setting.
-// Extended variants cover U+0020-U+017E (Basic Latin + Latin-1 Supplement
-// + Latin Extended-A), enabling accented chars for most European languages.
+// Extended variants cover U+0020-U+017F (Basic Latin + Latin-1 Supplement
+// + Latin Extended-A), enabling accented chars for most European languages,
+// plus typographic dashes and quotes (U+2010-U+2027) and the euro sign.
 const lv_font_t* bodyFont10();  // replaces &lv_font_montserrat_10 in message areas
 const lv_font_t* bodyFont12();  // replaces &lv_font_montserrat_12 in message areas
 
 // ── Text sanitizing ─────────────────────────────────────────────────
 // Replaces 3-byte UTF-8 smart quotes/dashes with ASCII equivalents and
 // strips raw control/non-printable bytes, in-place. Needed because the
-// Montserrat font only covers U+0020-007F and U+00A0-00FF, and mesh peer
-// names/text can contain arbitrary or malformed bytes.
+// Standard Montserrat font covers only ASCII (plus degree sign and bullet),
+// and mesh peer names/text can contain arbitrary or malformed bytes.
 void sanitizeText(char* s);
 
 // 3-bar signal icon from an RSSI: 3 green = strong (>= -80 dBm), 2 yellow =
