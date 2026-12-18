@@ -60,11 +60,56 @@ USER_AGENT = "Saitama-TileDownloader/0.1 (https://github.com/868meshbot/Saitama)
 API_KEY = ""
 RATE_LIMIT_DELAY = 0.6
 
-# OpenStreetMap's public servers forbid bulk/offline downloading and answer
-# with an "Access blocked" PNG (HTTP 200). Its MD5, so we stop instead of
-# saving it as every tile.
+# OpenStreetMap's public tile server refuses bulk/offline downloads with an
+# "Access blocked" PNG sent as HTTP 200, so only its MD5 tells it
+# apart from a real tile. The picture has changed before: add new hashes here.
+# Refusals sent as an HTTP status or as an error page are caught by
+# check_tile_response() without a hash.
 import hashlib
-BLOCKED_TILE_MD5 = {"c069a15b2cc2d6b6f527ad09eb93c61a"}  # seconds between requests (stay under 2/s)
+BLOCKED_TILE_MD5 = {
+    "c069a15b2cc2d6b6f527ad09eb93c61a",   # OSM "Access blocked"
+    "8e8d1ff492c2bdae445a83ccdb8e449f",   # OSM "403 Access blocked", seen 2026-12
+}
+# Statuses after which more requests only make a block worse: stop.
+STOP_STATUSES = {401, 403, 418, 429, 451}
+# "No tile here": skip it, as before, and go on.
+ABSENT_STATUSES = {204, 404, 410}
+# Other failures (5xx, timeouts) in a row before giving up.
+MAX_CONSECUTIVE_ERRORS = 5
+# Content types that can only be an error or block page.
+ERROR_PAGE_TYPES = ("text/", "application/json", "application/xml", "application/xhtml+xml")
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+def check_tile_response(status, headers, body):
+    """Classify a tile response. Returns (action, stop): action is "save" for a
+    real tile, "absent" for no tile at this position, "fail" for a failed
+    request; stop is a reason to end the whole download (refused or
+    blocked), else None."""
+    if status in STOP_STATUSES:
+        return "fail", f"HTTP {status}: the server refuses (blocked or rate-limited)"
+    if status in ABSENT_STATUSES or (status == 200 and not body):
+        return "absent", None
+    if status != 200:
+        return "fail", None
+    ctype = (headers.get("Content-Type") or "").split(";")[0].strip().lower()
+    if ctype.startswith(ERROR_PAGE_TYPES):
+        return "fail", f"the server sent {ctype} instead of a tile (an error or block page)"
+    if not body.startswith(PNG_SIGNATURE):
+        return "fail", "the server sent something that is not a PNG tile"
+    if hashlib.md5(body).hexdigest() in BLOCKED_TILE_MD5:
+        return "fail", "the server sent its 'Access blocked' image instead of tiles"
+    return "save", None
+
+
+def is_blocked_tile_file(path):
+    """True if a tile saved earlier is a known block image (older versions of
+    this script saved them as tiles)."""
+    try:
+        with open(path, "rb") as f:
+            return hashlib.md5(f.read()).hexdigest() in BLOCKED_TILE_MD5
+    except OSError:
+        return False
 
 
 def lat_lng_to_tile(lat, lng, zoom):
@@ -133,6 +178,8 @@ def download_tiles(output_dir, zoom_range, bounds=None, center=None, radius_km=0
 
     session = requests.Session()
     session.headers.update({"User-Agent": USER_AGENT})
+    failures_in_a_row = 0
+    replaced = 0
 
     for zoom in range(zoom_range[0], zoom_range[1] + 1):
         x_min, y_min = lat_lng_to_tile(lat_max, lng_min, zoom)
@@ -146,34 +193,55 @@ def download_tiles(output_dir, zoom_range, bounds=None, center=None, radius_km=0
                 tile_dir = os.path.join(output_dir, str(zoom), str(x))
                 tile_path = os.path.join(tile_dir, f"{y}.png")
 
-                # Skip if already downloaded
+                # Skip if already downloaded, unless an earlier run saved a
+                # block image there
                 if os.path.exists(tile_path) and os.path.getsize(tile_path) > 0:
-                    skipped += 1
-                    continue
+                    if not is_blocked_tile_file(tile_path):
+                        skipped += 1
+                        continue
+                    os.remove(tile_path)
+                    refetch = True
+                else:
+                    refetch = False
 
                 # Download
                 url = TILE_URL.format(z=zoom, x=x, y=y, key=API_KEY)
                 try:
                     resp = session.get(url, timeout=30)
-                    if resp.status_code == 200 and \
-                            hashlib.md5(resp.content).hexdigest() in BLOCKED_TILE_MD5:
-                        sys.exit("\nThe tile server returned its 'Access blocked' image: it does not\n"
-                                 "allow bulk/offline downloading. Use a source you are licensed to\n"
-                                 "bulk-download from, e.g. your own renderer via --url.")
-                    if resp.status_code == 200:
+                    action, stop = check_tile_response(resp.status_code, resp.headers, resp.content)
+                    if stop:
+                        sys.exit(f"\nStopped at tile {zoom}/{x}/{y}: {stop}.\n"
+                                 "The response was not saved. Public tile servers such as\n"
+                                 "tile.openstreetmap.org do not allow bulk/offline downloading;\n"
+                                 "use a source you may bulk-download from, e.g. your own\n"
+                                 "renderer via --url. With --style night, check the API key\n"
+                                 "and that your plan allows bulk downloads.")
+                    if action == "save":
                         os.makedirs(tile_dir, exist_ok=True)
                         with open(tile_path, "wb") as f:
                             f.write(resp.content)
                         downloaded += 1
+                        replaced += refetch
+                        failures_in_a_row = 0
+                    elif action == "absent":
+                        what = "empty response" if resp.status_code == 200 else f"HTTP {resp.status_code}"
+                        print(f"  {what} for tile {zoom}/{x}/{y} (no tile here)")
+                        errors += 1
+                        failures_in_a_row = 0
                     else:
                         print(f"  HTTP {resp.status_code} for tile {zoom}/{x}/{y}")
                         errors += 1
+                        failures_in_a_row += 1
                 except Exception as e:
                     msg = str(e)
                     if API_KEY:
                         msg = msg.replace(API_KEY, "***")   # never print the API key
                     print(f"  Error downloading {zoom}/{x}/{y}: {msg}")
                     errors += 1
+                    failures_in_a_row += 1
+                if failures_in_a_row >= MAX_CONSECUTIVE_ERRORS:
+                    sys.exit(f"\nStopped after {failures_in_a_row} failed requests in a row. "
+                             "Run it again to resume.")
 
                 # Rate limit
                 if RATE_LIMIT_DELAY > 0:
@@ -183,6 +251,8 @@ def download_tiles(output_dir, zoom_range, bounds=None, center=None, radius_km=0
 
     print()
     print(f"Done! {downloaded} tiles downloaded, {skipped} already cached, {errors} errors")
+    if replaced:
+        print(f"({replaced} block images saved by an earlier run were downloaded again)")
     print(f"Tiles saved to: {output_dir}")
     print()
     style = os.path.basename(output_dir.rstrip("/"))
